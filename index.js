@@ -1689,7 +1689,7 @@ async function safeReply(message, content) {
     if (content instanceof EmbedBuilder || (content && typeof content === 'object' && content.data && !content.embeds)) {
       payload = { embeds: [content] };
     }
-    await message.reply(payload);
+    return await message.reply(payload);
   } catch (error) {
     const detail = error && error.code === 50013
       ? 'Missing Permissions (50013) — bot lacks Send Messages/Embed Links permission in this channel.'
@@ -1698,6 +1698,7 @@ async function safeReply(message, content) {
     try {
       logInteraction('error', { context: 'safe_reply', channelId: message.channelId, message: detail });
     } catch (_) {}
+    return null;
   }
 }
 
@@ -2652,9 +2653,11 @@ async function main() {
     const args = rawInput.split(/\s+/);
     const command = args[0].toLowerCase();
     const rest = args.slice(1);
+    const PUBLIC_COMMANDS = new Set(['ping']);
 
     const isModeratorCommand = MODERATOR_COMMANDS.has(command);
-    if (!isModeratorCommand && !allowlist.has(message.channelId)) {
+    const isPublicCommand = PUBLIC_COMMANDS.has(command);
+    if (!isModeratorCommand && !isPublicCommand && !allowlist.has(message.channelId)) {
       return;
     }
 
@@ -2671,6 +2674,15 @@ async function main() {
     try {
       if (command === 'help' || command === 'h') {
         await safeReply(message, buildHelp(config.prefix, client.user));
+        return;
+      }
+      if (command === 'ping') {
+        const sent = await safeReply(message, 'Pinging...');
+        if (!sent) return;
+
+        const roundtrip = sent.createdTimestamp - message.createdTimestamp;
+        const apiLatency = Math.round(client.ws.ping);
+        await sent.edit(`Latency: **${roundtrip}ms**\nAPI: **${apiLatency}ms**`);
         return;
       }
       if (command === 'nsfw') {
