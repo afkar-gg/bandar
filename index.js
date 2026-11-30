@@ -709,9 +709,11 @@ function resolveDanbooruMedia(post) {
     }
   }
 
-  // Direct video file (mp4/webm)
+  // Direct video file (mp4/webm).
+  // NB: for Danbooru video posts large_file_url is usually the same mp4,
+  // so the thumbnail MUST come from preview_file_url (a real jpg).
   if (fileUrl && isVideoUrl(fileUrl)) {
-    return { type: 'video', url: fileUrl, thumb: largeUrl || previewUrl || null };
+    return { type: 'video', url: fileUrl, thumb: previewUrl || null };
   }
 
   // Static image
