@@ -133,6 +133,8 @@ function normalizeConfig(config = {}) {
   resolved.nhentaiApiKey = process.env.NHENTAI_API_KEY || resolved.nhentaiApiKey || '';
   resolved.pollinationsApiKey = process.env.POLLINATIONS_API_KEY || resolved.pollinationsApiKey || '';
   resolved.hordeApiKey = process.env.HORDE_API_KEY || resolved.hordeApiKey || '';
+  resolved.danbooruLogin = process.env.DANBOORU_LOGIN || resolved.danbooruLogin || '';
+  resolved.danbooruApiKey = process.env.DANBOORU_API_KEY || resolved.danbooruApiKey || '';
 
   resolved.prefix = process.env.PREFIX || resolved.prefix || 'b.';
   resolved.requestTimeoutMs = Number(process.env.REQUEST_TIMEOUT_MS || resolved.requestTimeoutMs) > 0 ? Number(process.env.REQUEST_TIMEOUT_MS || resolved.requestTimeoutMs) : 12000;
@@ -212,6 +214,7 @@ const AI_GENERATED_TAGS = new Set([
 ]);
 
 const NEKOPOI_API_BASE = 'https://nekopoi.care/wp-json/wp/v2';
+const DANBOORU_API_BASE = 'https://danbooru.donmai.us';
 
 
 function parseRule34Tags(raw) {
@@ -581,6 +584,266 @@ async function getRandomNekopoiPost(config, query = '') {
     }
     return null;
   }
+}
+
+function buildDanbooruApiUrl(config, tags, page = 1) {
+  const params = new URLSearchParams({
+    limit: '100',
+    page: String(page),
+  });
+
+  if (tags.length > 0) {
+    params.set('tags', tags.join(' '));
+  }
+
+  return `${DANBOORU_API_BASE}/posts.json?${params.toString()}`;
+}
+
+function isDanbooruAiGenerated(post) {
+  if (!post || !post.tag_string) return false;
+  const tags = post.tag_string.split(' ');
+  return tags.some(tag => AI_GENERATED_TAGS.has(tag.toLowerCase()));
+}
+
+async function fetchDanbooruPosts(url, config) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), config.requestTimeoutMs);
+
+  // Danbooru's Cloudflare blocks the generic browser UA used for other sites.
+  // A simple, honest bot UA passes reliably.
+  const headers = {
+    'User-Agent': 'bandar-discord-bot/1.0',
+  };
+
+  // Add Danbooru authentication if configured
+  if (config.danbooruLogin && config.danbooruApiKey) {
+    headers['Authorization'] = `Basic ${Buffer.from(`${config.danbooruLogin}:${config.danbooruApiKey}`).toString('base64')}`;
+  }
+
+  try {
+    const response = await fetch(url, {
+      headers,
+      signal: controller.signal,
+    });
+
+    const text = await response.text();
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}: ${text.slice(0, 200)}`);
+    }
+
+    try {
+      const data = JSON.parse(text);
+      // Danbooru returns array for normal search, single object for random=true
+      return Array.isArray(data) ? data : [data];
+    } catch (error) {
+      throw new Error(`API did not return JSON: ${text.slice(0, 200)}`);
+    }
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function getRandomDanbooruPost(config, tags) {
+  let isAiFiltered = false;
+
+  const fetchAndFilter = async (currentTags, page = 1) => {
+    const url = buildDanbooruApiUrl(config, currentTags, page);
+    
+    try {
+      const payload = await fetchDanbooruPosts(url, config);
+      if (!Array.isArray(payload) || payload.length === 0) return { posts: [], filtered: false };
+
+      const valid = payload.filter((post) => {
+        if (!post || !post.file_url) return false;
+        if (isDanbooruAiGenerated(post)) return false;
+        return true;
+      });
+
+      return { posts: valid, filtered: valid.length === 0 && payload.length > 0 };
+    } catch (error) {
+      return { posts: [], filtered: false };
+    }
+  };
+
+  // Try random pages (Danbooru has many pages, pick random page numbers)
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const randomPage = Math.floor(Math.random() * 1000) + 1;
+    const result = await fetchAndFilter(tags, randomPage);
+    if (result.posts.length > 0) return pickRandom(result.posts);
+    if (result.filtered) isAiFiltered = true;
+  }
+
+  // Fallback: sequential pages starting from 1
+  for (let page = 1; page <= 4; page += 1) {
+    const result = await fetchAndFilter(tags, page);
+    if (result.posts.length > 0) return pickRandom(result.posts);
+    if (result.filtered) isAiFiltered = true;
+  }
+
+  // Smart Correction: If still no results and tags have spaces, try joining with underscores
+  if (tags.length > 1) {
+    const joinedTag = [tags.join('_')];
+    const result = await fetchAndFilter(joinedTag, 1);
+    if (result.posts.length > 0) return pickRandom(result.posts);
+    if (result.filtered) isAiFiltered = true;
+  }
+
+  if (isAiFiltered) return 'FILTERED_AI';
+  return null;
+}
+
+// Resolve the best media URL for a Danbooru post.
+// Returns { type: 'image'|'video', url, thumb } where `url` is the media to
+// display and `thumb` is a still image used as embed preview for videos.
+function resolveDanbooruMedia(post) {
+  const fileUrl = post.file_url;
+  const largeUrl = post.large_file_url;
+  const previewUrl = post.preview_file_url;
+  const ext = (post.file_ext || '').toLowerCase();
+
+  // Ugoira / animated posts: file_url is a .zip, but large_file_url is a .webm sample
+  if (ext === 'zip' || (fileUrl && fileUrl.toLowerCase().endsWith('.zip'))) {
+    if (largeUrl && isVideoUrl(largeUrl)) {
+      return { type: 'video', url: largeUrl, thumb: previewUrl || null };
+    }
+  }
+
+  // Direct video file (mp4/webm)
+  if (fileUrl && isVideoUrl(fileUrl)) {
+    return { type: 'video', url: fileUrl, thumb: largeUrl || previewUrl || null };
+  }
+
+  // Static image
+  if (fileUrl && looksLikeMedia(fileUrl)) {
+    return { type: 'image', url: fileUrl, thumb: null };
+  }
+
+  return { type: 'unknown', url: null, thumb: null };
+}
+
+function buildDanbooruEmbed(post, media = null) {
+  const postUrl = `${DANBOORU_API_BASE}/posts/${post.id}`;
+  const safeTags = post.tag_string ? post.tag_string.split(' ').filter(Boolean).slice(0, 15) : [];
+  const resolved = media || resolveDanbooruMedia(post);
+  const isVideo = resolved.type === 'video';
+
+  const embed = new EmbedBuilder()
+    .setTitle(`Danbooru Post #${post.id}`)
+    .setURL(postUrl)
+    .setDescription(isVideo
+      ? `[Open post](${postUrl})\n\n*Video post — playable URL below*`
+      : `[Open post](${postUrl})`)
+    .addFields(
+      {
+        name: 'Tags',
+        value: safeTags.length > 0 ? safeTags.join(', ') : 'No tags',
+      },
+      {
+        name: 'Score',
+        value: post.score ? String(post.score) : 'N/A',
+        inline: true,
+      },
+      {
+        name: 'Rating',
+        value: post.rating ? post.rating.toUpperCase() : 'N/A',
+        inline: true,
+      }
+    );
+
+  if (resolved.type === 'image') {
+    embed.setImage(resolved.url);
+  } else if (isVideo && resolved.thumb && looksLikeMedia(resolved.thumb)) {
+    embed.setImage(resolved.thumb);
+  }
+
+  if (isVideo) {
+    embed.setFooter({ text: 'Video — direct URL sent in message content' });
+  }
+
+  return embed;
+}
+
+async function sendDanbooruEmbed(message, post) {
+  try {
+    const media = resolveDanbooruMedia(post);
+    const embed = buildDanbooruEmbed(post, media);
+    const sentEmbedMessage = await safeReplyWithEmbed(message, embed);
+
+    if (!sentEmbedMessage) {
+      return null;
+    }
+
+    if (media.type === 'video') {
+      try {
+        await sentEmbedMessage.reply(media.url);
+      } catch (error) {
+        if (error && error.code === 50013) {
+          console.warn(`Cannot send video URL reply in channel ${message.channelId}: Missing Permissions`);
+        } else {
+          console.error('Error sending video URL reply:', error);
+        }
+      }
+    }
+
+    return sentEmbedMessage;
+  } catch (error) {
+    if (error && error.code === 50013) {
+      console.warn(`Cannot reply to message in channel ${message.channelId}: Missing Permissions`);
+    } else {
+      console.error('Error sending Danbooru embed:', error);
+    }
+    return null;
+  }
+}
+
+async function handleDanbooruCommand(message, tags, config) {
+  return new Promise((resolve, reject) => {
+    const processFn = async (queueConfig) => {
+      try {
+        const usedConfig = queueConfig || config;
+        let post;
+
+        // Try to get a post (with or without tags)
+        if (tags.length === 0) {
+          post = await getRandomDanbooruPost(usedConfig, []);
+        } else {
+          post = await getRandomDanbooruPost(usedConfig, tags);
+        }
+
+        if (post === 'FILTERED_AI') {
+          logInteraction('gacha_result', { type: 'danbooru', tags, result: 'filtered_ai' });
+          await safeReply(message, 'All results found have been filtered as they were identified as AI-generated content. We do not provide non-authentic works.');
+          resolve();
+          return;
+        }
+
+        if (!post) {
+          // No results found
+          if (tags.length > 0) {
+            logInteraction('gacha_result', { type: 'danbooru', tags, result: 'not_found' });
+            await safeReply(message, `No Danbooru post found for tags: ${tags.join(', ')}`);
+          } else {
+            // No tags = full random, just show not_found
+            logInteraction('gacha_result', { type: 'danbooru', tags, result: 'not_found' });
+            await safeReply(message, 'No Danbooru post found right now.');
+          }
+        }
+
+        if (post) {
+          logInteraction('gacha_result', { type: 'danbooru', tags, result: 'success', postId: post.id });
+          await sendDanbooruEmbed(message, post);
+        }
+
+        resolve();
+      } catch (error) {
+        reject(error);
+      }
+    };
+
+    gachaQueue.push({ message, process: processFn, config });
+    processGachaQueue();
+  });
 }
 
 async function getRandomNhentaiPost(config, query = '', sort = 'popular') {
@@ -1625,7 +1888,8 @@ function buildHelp(prefix, botUser = null) {
           `- \`${prefix}gacha [query]\` — Random gacha across all platforms\n` +
           `- \`${prefix}34gacha\` / \`${prefix}34g [tags...]\` — Random post from **Rule34**\n` +
           `- \`${prefix}nhgacha\` / \`${prefix}nh [query] [--sort <popular|recent>]\` — Doujin from **nHentai**\n` +
-          `- \`${prefix}poigacha\` / \`${prefix}poi [query]\` — Video/hentai from **Nekopoi**`,
+          `- \`${prefix}poigacha\` / \`${prefix}poi [query]\` — Video/hentai from **Nekopoi**\n` +
+           `- \`${prefix}danbooru\` / \`${prefix}db\` / \`${prefix}dg [tags...]\` — Random post from **Danbooru**`,
       },
       {
         name: 'Rule34 Tags & Filters',
@@ -1666,6 +1930,7 @@ function buildHelp(prefix, botUser = null) {
           `${prefix}34g 2girls blue_hair sort:score\n` +
           `${prefix}nh overflow --sort popular\n` +
           `${prefix}poi isekai\n` +
+          `${prefix}db 2girls blue_hair rating:general\n` +
           `${prefix}gen anime maid --provider horde --model abyss --size portrait\n` +
           `${prefix}gen 1girl, cyberpunk --model wai --size portrait\n` +
           `\`\`\``,
@@ -2768,6 +3033,13 @@ async function main() {
       if (command === 'poigacha' || command === 'poi') {
         const query = rest.join(' ').trim();
         await handleNekopoiCommand(message, query, config);
+        return;
+      }
+
+      if (command === 'danbooru' || command === 'db' || command === 'dg') {
+        const tagsInput = rest.join(' ').trim();
+        const tags = parseRule34Tags(tagsInput);
+        await handleDanbooruCommand(message, tags, config);
         return;
       }
 

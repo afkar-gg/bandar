@@ -6,14 +6,23 @@ Prefix-only Discord bot with channel authorization and random NSFW gacha command
 
 - `b.help` (or `b.h`) displays the help embed guide with all commands, options, and model list.
 - `b.nsfw` toggles bot authorization for the current channel (requires `Manage Channels`).
-- `b.poi [query]` fetches random Nekopoi contents with optional query
-- `b.34gacha [tags...]` fetches one random Rule34 post with optional filters (or fully random if empty).
-- `b.34gacha` examples:
-  - `b.34gacha 2girls blue_hair`
-  - `b.34gacha -ai_generated`
-  - `b.34gacha sort:score`
-  - `b.34gacha rating:safe` (also `rating:questionable`, `rating:explicit`)
-- Other Rule34 tag operators/filters are passed through as-is.
+- `b.34gacha` / `b.34g [tags...]` fetches one random Rule34 post with optional filters (or fully random if empty).
+  - Examples:
+    - `b.34g 2girls blue_hair`
+    - `b.34g -ai_generated`
+    - `b.34g sort:score`
+    - `b.34g rating:safe` (also `rating:questionable`, `rating:explicit`)
+  - Other Rule34 tag operators/filters are passed through as-is.
+- `b.danbooru` / `b.db` / `b.dg [tags...]` fetches one random Danbooru post with optional tags.
+  - Examples:
+    - `b.db 1girl blue_hair rating:general`
+    - `b.db 2girls yuri`
+    - `b.dg hololive shiori_novella`
+  - Supports Danbooru tag syntax (rating:, order:, -exclude, etc.)
+  - Automatically filters AI-generated content
+- `b.nhgacha` / `b.nh [query] [--sort <popular|recent>]` fetches random nHentai doujin.
+- `b.poigacha` / `b.poi [query]` fetches random Nekopoi video/hentai post.
+- `b.gacha` picks a random platform (Rule34, nHentai, or Nekopoi) and fetches.
 
 ## Self-Destruct (Nuke)
 
@@ -85,6 +94,7 @@ Message >14 days cannot mass delete (Discord limit). Purge code is separate from
 - Node.js 20+
 - Discord bot token
 - Rule34 API credentials (`user_id` and `api_key`) from https://rule34.xxx/index.php?page=account&s=options
+- **Danbooru (optional)** — no credentials needed for anonymous access. For higher rate limits, create an account at https://danbooru.donmai.us and add `danbooruLogin` and `danbooruApiKey` to `config.json`.
 - Discord Developer Portal intents:
   - `MESSAGE CONTENT INTENT` enabled
   - `DIRECT MESSAGES` intent is requested in code (no portal toggle needed) — required for bot to receive nuclear code via DM.
@@ -106,4 +116,5 @@ Message >14 days cannot mass delete (Discord limit). Purge code is separate from
 - Prefix is forced to `b.`.
 - Gacha commands only work in channels enabled via `b.nsfw`.
 - Rule34 API now requires authentication; bot will fail startup if credentials are missing.
+- **Danbooru API works without authentication** (anonymous access with rate limits). Optional: add `danbooruLogin` and `danbooruApiKey` to config.json for higher limits.
 - Video posts are sent as direct media URLs in message content instead of file uploads.
