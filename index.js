@@ -15,9 +15,12 @@ try {
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const os = require('node:os');
 const dns = require('node:dns');
 const https = require('node:https');
 const crypto = require('node:crypto');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const dnsResolver = new dns.promises.Resolver();
 dnsResolver.setServers(['1.1.1.1', '8.8.8.8', '8.8.4.4']);
 const vm = require('node:vm');
@@ -735,7 +738,7 @@ function buildDanbooruEmbed(post, media = null) {
     .setTitle(`Danbooru Post #${post.id}`)
     .setURL(postUrl)
     .setDescription(isVideo
-      ? `[Open post](${postUrl})\n\n*Video post — playable URL below*`
+      ? `[Open post](${postUrl})\n\n*Video post — sent below*`
       : `[Open post](${postUrl})`)
     .addFields(
       {
@@ -761,10 +764,89 @@ function buildDanbooruEmbed(post, media = null) {
   }
 
   if (isVideo) {
-    embed.setFooter({ text: 'Video — direct URL sent in message content' });
+    embed.setFooter({ text: 'Video post' });
   }
 
   return embed;
+}
+
+// Discord's external-URL video player often fails on Danbooru mp4s
+// (duration stuck at 0:00). Uploading the file as an attachment makes
+// Discord process it itself, which plays reliably.
+const DANBOORU_VIDEO_UPLOAD_MAX_BYTES = 9 * 1024 * 1024;
+const DANBOORU_VIDEO_DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024;
+const execFileAsync = promisify(execFile);
+
+async function fetchDanbooruMediaBuffer(url) {
+  const response = await fetch(url, {
+    headers: { 'User-Agent': 'bandar-discord-bot/1.0' },
+    signal: AbortSignal.timeout(60000),
+  });
+
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+
+  return Buffer.from(await response.arrayBuffer());
+}
+
+async function compressDanbooruVideo(buffer, ext) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bandar-video-'));
+  const inputPath = path.join(dir, `input.${ext || 'mp4'}`);
+  const outputPath = path.join(dir, 'output.mp4');
+
+  try {
+    await fs.writeFile(inputPath, buffer);
+    await execFileAsync('ffmpeg', [
+      '-y',
+      '-i', inputPath,
+      '-c:v', 'libx264',
+      '-preset', 'veryfast',
+      '-crf', '30',
+      '-vf', 'scale=-2:720',
+      '-c:a', 'aac',
+      '-b:a', '96k',
+      '-movflags', '+faststart',
+      outputPath,
+    ], { timeout: 120000 });
+
+    return await fs.readFile(outputPath);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function sendDanbooruVideo(message, post, media) {
+  try {
+    // Avoid downloading huge videos; fall back to the URL instead.
+    if (post.file_size && post.file_size > DANBOORU_VIDEO_DOWNLOAD_MAX_BYTES) {
+      return false;
+    }
+
+    let buffer = await fetchDanbooruMediaBuffer(media.url);
+    const ext = (post.file_ext || 'mp4').toLowerCase();
+
+    if (buffer.length > DANBOORU_VIDEO_UPLOAD_MAX_BYTES) {
+      try {
+        buffer = await compressDanbooruVideo(buffer, ext);
+      } catch (error) {
+        console.warn('Danbooru video compression failed:', error && error.message);
+        return false;
+      }
+    }
+
+    await message.reply({
+      files: [{ attachment: buffer, name: `danbooru-${post.id}.mp4` }],
+    });
+    return true;
+  } catch (error) {
+    if (error && error.code === 50013) {
+      console.warn(`Cannot upload video in channel ${message.channelId}: Missing Permissions`);
+    } else {
+      console.warn('Danbooru video upload failed:', error && error.message);
+    }
+    return false;
+  }
 }
 
 async function sendDanbooruEmbed(message, post) {
@@ -778,13 +860,18 @@ async function sendDanbooruEmbed(message, post) {
     }
 
     if (media.type === 'video') {
-      try {
-        await sentEmbedMessage.reply(media.url);
-      } catch (error) {
-        if (error && error.code === 50013) {
-          console.warn(`Cannot send video URL reply in channel ${message.channelId}: Missing Permissions`);
-        } else {
-          console.error('Error sending video URL reply:', error);
+      const uploaded = await sendDanbooruVideo(message, post, media);
+
+      // Fallback: if uploading is not possible, send the raw URL.
+      if (!uploaded) {
+        try {
+          await sentEmbedMessage.reply(media.url);
+        } catch (error) {
+          if (error && error.code === 50013) {
+            console.warn(`Cannot send video URL reply in channel ${message.channelId}: Missing Permissions`);
+          } else {
+            console.error('Error sending video URL reply:', error);
+          }
         }
       }
     }
