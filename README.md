@@ -23,6 +23,11 @@ Prefix-only Discord bot with channel authorization and random NSFW gacha command
 - `b.nhgacha` / `b.nh [query] [--sort <popular|recent>]` fetches random nHentai doujin.
 - `b.poigacha` / `b.poi [query]` fetches random Nekopoi video/hentai post.
 - `b.gacha` picks a random platform (Rule34, nHentai, or Nekopoi) and fetches.
+- `b.again` (or `b.ulang`) repeats your previous command in the same channel.
+  - Example: `b.db yuri` then `b.again` runs `b.db yuri` again.
+  - Tracked per user per channel; `again` itself is never stored, so it can't loop.
+  - If there is no previous command, the bot replies with a notice instead.
+- `b.ping` shows the message roundtrip and Discord API latency.
 
 ## Self-Destruct (Nuke)
 

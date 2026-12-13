@@ -1894,6 +1894,13 @@ function buildHelp(prefix, botUser = null) {
            `- \`${prefix}danbooru\` / \`${prefix}db\` / \`${prefix}dg [tags...]\` — Random post from **Danbooru**`,
       },
       {
+        name: 'Utility Commands',
+        value:
+          `- \`${prefix}again\` / \`${prefix}ulang\` — Repeat your previous command in this channel\n` +
+          `- \`${prefix}ping\` — Check bot & API latency\n` +
+          `- \`${prefix}help\` / \`${prefix}h\` — Show this guide`,
+      },
+      {
         name: 'Rule34 Tags & Filters',
         value:
           `- **Tag combination:** \`${prefix}34g 2girls blue_hair\`\n` +
@@ -2057,6 +2064,21 @@ const NUKE_MAX_PASSWORD_ATTEMPTS = 3;    // max incorrect password attempts
 
 let discordClient = null;                // populated in main(), used for channel broadcasts
 const nukeSessions = new Map();          // userId -> session
+
+// `again`: last command per user per channel, so `b,again` repeats it.
+const lastCommands = new Map();          // `${guildId}:${channelId}:${userId}` -> raw input
+const LAST_COMMANDS_MAX = 1000;
+
+function rememberLastCommand(message, rawInput) {
+  const key = `${message.guildId}:${message.channelId}:${message.author.id}`;
+  lastCommands.set(key, rawInput);
+
+  // Bound memory: drop the oldest entry once the map grows too large.
+  if (lastCommands.size > LAST_COMMANDS_MAX) {
+    const oldestKey = lastCommands.keys().next().value;
+    lastCommands.delete(oldestKey);
+  }
+}
 
 function getNukePassword(config) {
   return process.env.NUKE_PASSWORD || (config && config.nukePassword) || '';
@@ -2928,6 +2950,12 @@ async function main() {
       return;
     }
 
+    // Remember the previous command for `again` (but never `again` itself).
+    const isAgainCommand = command === 'again' || command === 'ulang';
+    if (!isAgainCommand) {
+      rememberLastCommand(message, rawInput);
+    }
+
     // Log command interaction
     logInteraction('command', {
       user: { id: message.author.id, username: message.author.username },
@@ -2939,6 +2967,19 @@ async function main() {
     });
 
     try {
+      if (isAgainCommand) {
+        const key = `${message.guildId}:${message.channelId}:${message.author.id}`;
+        const previous = lastCommands.get(key);
+        if (!previous) {
+          await safeReply(message, 'Belum ada command sebelumnya yang bisa diulang di channel ini.');
+          return;
+        }
+        // Re-dispatch through the normal router by replaying the message.
+        message.content = `${config.prefix}${previous}`;
+        client.emit('messageCreate', message);
+        return;
+      }
+
       if (command === 'help' || command === 'h') {
         await safeReply(message, buildHelp(config.prefix, client.user));
         return;
