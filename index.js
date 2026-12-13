@@ -3059,7 +3059,7 @@ async function main() {
         const key = `${message.guildId}:${message.channelId}:${message.author.id}`;
         const previous = lastCommands.get(key);
         if (!previous) {
-          await safeReply(message, 'Belum ada command sebelumnya yang bisa diulang di channel ini.');
+          await safeReply(message, 'No previous command to repeat in this channel.');
           return;
         }
         // Re-dispatch through the normal router by replaying the message.
