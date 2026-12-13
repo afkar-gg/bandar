@@ -1,6 +1,6 @@
 {
   "name": "bkp",
-  "version": "1.0.0",
+  "version": "6.7",
   "description": "Discord NSFW gacha bot with b. prefix",
   "main": "index.js",
   "scripts": {
