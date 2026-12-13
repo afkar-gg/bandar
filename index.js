@@ -586,11 +586,13 @@ async function getRandomNekopoiPost(config, query = '') {
   }
 }
 
-function buildDanbooruApiUrl(config, tags, page = 1) {
-  const params = new URLSearchParams({
-    limit: '100',
-    page: String(page),
-  });
+function buildDanbooruApiUrl(config, tags, page = 1, random = false) {
+  // `random=true` lets Danbooru pick posts server-side. It is one request,
+  // respects the tag filter and works for narrow searches (e.g. score:>1000)
+  // where random page sampling mostly hits empty pages.
+  const params = random
+    ? new URLSearchParams({ limit: '20', random: 'true' })
+    : new URLSearchParams({ limit: '100', page: String(page) });
 
   if (tags.length > 0) {
     params.set('tags', tags.join(' '));
@@ -647,9 +649,9 @@ async function fetchDanbooruPosts(url, config) {
 async function getRandomDanbooruPost(config, tags) {
   let isAiFiltered = false;
 
-  const fetchAndFilter = async (currentTags, page = 1) => {
-    const url = buildDanbooruApiUrl(config, currentTags, page);
-    
+  const fetchAndFilter = async (currentTags, page = 1, random = false) => {
+    const url = buildDanbooruApiUrl(config, currentTags, page, random);
+
     try {
       const payload = await fetchDanbooruPosts(url, config);
       if (!Array.isArray(payload) || payload.length === 0) return { posts: [], filtered: false };
@@ -666,16 +668,15 @@ async function getRandomDanbooruPost(config, tags) {
     }
   };
 
-  // Try random pages (Danbooru has many pages, pick random page numbers)
-  for (let attempt = 0; attempt < 8; attempt += 1) {
-    const randomPage = Math.floor(Math.random() * 1000) + 1;
-    const result = await fetchAndFilter(tags, randomPage);
-    if (result.posts.length > 0) return pickRandom(result.posts);
-    if (result.filtered) isAiFiltered = true;
-  }
+  // Preferred: a single server-side random request. This stays fast even for
+  // narrow tags (e.g. score:>1000) where random page sampling hits mostly
+  // empty pages.
+  const randomResult = await fetchAndFilter(tags, 1, true);
+  if (randomResult.posts.length > 0) return pickRandom(randomResult.posts);
+  if (randomResult.filtered) isAiFiltered = true;
 
-  // Fallback: sequential pages starting from 1
-  for (let page = 1; page <= 4; page += 1) {
+  // Fallback: the first pages only (no retry loop).
+  for (let page = 1; page <= 2; page += 1) {
     const result = await fetchAndFilter(tags, page);
     if (result.posts.length > 0) return pickRandom(result.posts);
     if (result.filtered) isAiFiltered = true;
